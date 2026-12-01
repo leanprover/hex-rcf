@@ -9,27 +9,27 @@ leanOptions = [
 [[require]]
 name = "HexBasic"
 git = "https://github.com/leanprover/hex-basic.git"
-rev = "v0.10.0"
+rev = "v0.11.0"
 
 [[require]]
 name = "HexPolyZ"
 git = "https://github.com/leanprover/hex-poly-z.git"
-rev = "v0.10.0"
+rev = "v0.11.0"
 
 [[require]]
 name = "HexPolyZTheory"
 git = "https://github.com/leanprover/hex-poly-z-theory.git"
-rev = "v0.10.0"
+rev = "v0.11.0"
 
 [[require]]
 name = "HexRealRoots"
 git = "https://github.com/leanprover/hex-real-roots.git"
-rev = "v0.10.0"
+rev = "v0.11.0"
 
 [[require]]
 name = "HexRealRootsTheory"
 git = "https://github.com/leanprover/hex-real-roots-theory.git"
-rev = "v0.10.0"
+rev = "v0.11.0"
 
 [[require]]
 name = "TauCeti"
@@ -46,4 +46,4 @@ name = "HexRCF"
 
 [[lean_lib]]
 name = "HexRCFTests"
-globs = ["HexRCF.LanguageTests", "HexRCF.SturmBuilderTests", "HexRCF.CarrierTests", "HexRCF.IsolationsTests", "HexRCF.SeparationTests", "HexRCF.CellsTests", "HexRCF.CommonRootTests", "HexRCF.SignMatrixTests", "HexRCF.BuilderTests", "HexRCF.CertificateTests", "HexRCF.DecisionTests", "HexRCF.ReifyTests", "HexRCF.HandlerTests.Support", "HexRCF.HandlerTests.Async", "HexRCF.HandlerTests", "HexRCF.LintTests"]
+globs = ["HexRCF.LanguageTests", "HexRCF.SturmBuilderTests", "HexRCF.CarrierTests", "HexRCF.IsolationsTests", "HexRCF.SeparationTests", "HexRCF.CellsTests", "HexRCF.CommonRootTests", "HexRCF.SignMatrixTests", "HexRCF.BuilderTests", "HexRCF.CertificateTests", "HexRCF.DecisionTests", "HexRCF.ReifyTests", "HexRCF.HandlerTests.Support", "HexRCF.HandlerTests.Async", "HexRCF.HandlerTests.Admission", "HexRCF.HandlerTests", "HexRCF.LintTests"]
