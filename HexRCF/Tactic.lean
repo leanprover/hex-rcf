@@ -74,13 +74,20 @@ private meta opaque evalHandler (name : Name) : MetaM Handler
 private meta def ordinaryAxiom (name : Name) : Bool :=
   [``propext, ``Classical.choice, ``Quot.sound].contains name
 
+/-- Local declarations whose whole dependency closure passed `checkAxioms`.
+The state lives in the environment, so a rolled-back declaration takes its
+entry with it and a name added again later is checked again. -/
+private meta initialize admittedExt : EnvExtension NameSet ←
+  registerEnvExtension (pure {}) (asyncMode := .local)
+
 /-- Visit each local dependency once within one admission check. Imported
 closures use Lean's authoritative module inventories, including hidden bodies.
-The state is discarded before returning; no environment-sensitive cache persists. -/
+Local declarations admitted by an earlier check in this environment are not
+visited again. -/
 private meta partial def checkConstant (handler : Name) (environment : Environment)
     (root current : Name) : StateRefT NameSet MetaM Unit := do
   let seen : NameSet ← get
-  if seen.contains current then return
+  if seen.contains current || (admittedExt.getState environment).contains current then return
   modify fun (seen : NameSet) => seen.insert current
   if (environment.getModuleIdxFor? current).isSome then
     for dependency in ← collectAxioms current do
@@ -114,8 +121,20 @@ meta def checkAxioms (name : Name) (proof : Expr) : MetaM Unit := do
     -- Expression metavariables can hide arbitrary proof dependencies.
     if proof.hasExprMVar then throwError "rcf: handler {name} returned an unresolved proof"
     let environment ← getEnv
-    let _ ← (proof.getUsedConstants.forM fun constant =>
+    let ((), seen) ← (proof.getUsedConstants.forM fun constant =>
       checkConstant name environment constant constant).run ({} : NameSet)
+    -- Admit only after the whole check succeeds: a visit that reached a
+    -- declaration still in progress is clean only once that one is. A walk
+    -- that met an absent name admits nothing, since a declaration added under
+    -- that name later is part of every visited closure that reached it.
+    let isLocal (constant : Name) := (environment.getModuleIdxFor? constant).isNone
+    let admitted := admittedExt.getState environment
+    unless seen.any fun constant => isLocal constant && (environment.checked.get.find? constant).isNone do
+      let fresh := seen.foldl (init := #[]) fun fresh constant =>
+        if isLocal constant && !admitted.contains constant then fresh.push constant else fresh
+      -- Changing the environment resets Lean's caches; do it only to add entries.
+      unless fresh.isEmpty do
+        modifyEnv (admittedExt.setState · (fresh.foldl NameSet.insert admitted))
 
 /-- Screen closed expression data before native evaluation or proof acceptance.
 Local hypotheses remain permitted; unresolved and nonstandard dependencies do not. -/
@@ -244,11 +263,11 @@ private meta def proveRational (target : Expr) (reflected : Reify.SentenceResult
   unless result.certificate.check reflected.sentence do
     throwError "rcf: internal error: a true builder verdict failed replay"
   let certificate ← Reify.certificateExpr result.certificate
-  let check ← mkAppM ``Certificate.check #[sentence, certificate]
-  let checkType ← mkAppM ``Eq #[check, mkConst ``Bool.true]
-  let checked ← mkDecideProof checkType
-  let sound ← mkAppM ``check_sound
-    #[sentence, certificate, checked]
+  -- The kernel evaluates `Certificate.check sentence certificate` when it
+  -- checks `Eq.refl true` against `check … = true`. Assigning
+  -- `Lean.reflBoolTrue` directly avoids the `Decidable` wrapper of
+  -- `mkDecideProof` (reports/hexrcf-kernel-replay.md).
+  let sound := mkApp3 (mkConst ``check_sound) sentence certificate reflBoolTrue
   let proof ← mkAppM ``Iff.mp #[reflected.proof, sound]
   unless ← isDefEq (← inferType proof) target do
     throwError "rcf: internal final proof mismatch"
