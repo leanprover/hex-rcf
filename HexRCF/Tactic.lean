@@ -8,6 +8,7 @@ module
 
 public import HexRCF.Reify
 public meta import HexRCF.DecisionCheck
+public meta import HexRCF.Tick
 
 public section
 
@@ -216,9 +217,12 @@ private meta def relevantCell (sentence : Sentence) (data : CellsCert)
 /-- Locate the first checked universal counterexample cell. -/
 private meta def failingCell? (sentence : Sentence) (data : CellsCert) :
     Option (Cell data.isolations.intervals.size) :=
+  let commonPolys := dedupPolys sentence.polys
+  let formulaPolys := dedupPolys sentence.formula.polys
   (Cell.all data.isolations.intervals.size).find? fun cell =>
     relevantCell sentence data cell &&
-      data.signs.evalCell? sentence data.isolations cell == some false
+      data.signs.evalCellWith? commonPolys formulaPolys sentence data.isolations cell ==
+        some false
 
 /-- Render the exact sample or isolating interval attached to a cell. -/
 private meta def describeCell (data : CellsCert)
@@ -253,10 +257,15 @@ private meta def falseMessage (sentence : Sentence)
 selects evidence, while `Certificate.check` and `check_sound` are the only
 certificate trust boundary. -/
 private meta def proveRational (target : Expr) (reflected : Reify.SentenceResult) : MetaM Expr := do
-  let sentence ← Reify.sentenceExpr reflected.sentence
-  unless ← isDefEq sentence reflected.expr do
-    throwError "rcf: internal runtime/literal sentence mismatch"
-  let some result := build? reflected.sentence
+  -- The reifier's own literal, not a rebuild by `sentenceExpr`: a parsed atom
+  -- keeps the `ofCoeffs` form `rcf_ring` needs, so a rebuilt sentence would
+  -- differ there, and checking the two defeq unfolds the trimming in Meta, past
+  -- the default `maxRecDepth` from degree 40. The check below is syntactic.
+  let sentence := reflected.expr
+  unless ← Reify.sentenceMatches reflected.sentence sentence do
+    throwError "rcf: internal reification mismatch"
+  let tick ← Reify.tickEIO
+  let some result ← (build?EIO tick reflected.sentence : EIO Exception _)
     | throwError "rcf: certificate construction failed"
   unless result.verdict do
     throwError (falseMessage reflected.sentence result.certificate)

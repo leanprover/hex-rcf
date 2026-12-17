@@ -85,9 +85,60 @@ example : ∀ x : ℝ, (x - 1) * (x + 1) = x ^ 2 - 1 := by
 example : ∀ x : ℝ, x ∈ Set.Ioc (-(1 : ℝ) / 2 + 0) (3 / 4 - 1 / 4) → x ≤ 1 / 2 := by
   rcf
 
--- Scientific literals are outside `RealExpr`; the `norm_num` reifier handles them.
+-- Scientific literals are reflected, so the kernel checks them at any degree;
+-- `rcf_ring` stops near degree 160.
 example : ∀ x : ℝ, x ^ 2 + 0.5 > 0 := by
   rcf
+
+example : ∀ x : ℝ, x ^ 2 - 1e3 + 1000.5 > 0 := by
+  rcf
+
+example : ∀ x : ℝ, x ^ 256 + 0.5 > 0 := by
+  rcf
+
+example : ∀ x : ℝ, x ^ 2 - 0.0 + -0.5 > -1 := by
+  rcf
+
+-- The reflected coefficient-bit guard bounds `10 ^ e` before computing it.
+/-- error: rcf: reflected coefficient bits (uninterruptible-evaluation guard) exceeded: limit 16384 -/
+#guard_msgs in
+example : ∀ x : ℝ, x ^ 2 + 1e-5000 > 0 := by
+  rcf
+
+-- Rational casts are outside `RealExpr`; the `norm_num` reifier handles them.
+example : ∀ x : ℝ, x ^ 2 + ((1 / 2 : ℚ) : ℝ) > 0 := by
+  rcf
+
+-- A parsed atom of degree 64, past the depth at which unfolding its trimmed
+-- coefficient array in Meta used to exceed `maxRecDepth`.
+example : ∀ x : ℝ, x ^ 64 + ((1 / 2 : ℚ) : ℝ) > 0 := by
+  rcf
+
+-- A reflected atom past degree 1020, where the kernel's trimming of an
+-- `ofCoeffs` literal used to exceed `maxRecDepth`.
+example : ∀ x : ℝ, x ^ 1030 - 3 * x + 7 > 0 := by
+  rcf
+
+-- `sentenceMatches` accepts the reifier's literal, with a parsed and a reflected
+-- atom, and rejects it for a different sentence: another shape, or the same
+-- shape with other coefficients in the parsed or the reflected atom.
+open Lean Meta Elab in
+run_meta do
+  let reify (stx : Term) : MetaM Reify.SentenceResult := do
+    let target ← Term.TermElabM.run' do
+      let e ← Term.elabTerm stx (some (mkSort .zero))
+      Term.synthesizeSyntheticMVarsNoPostponing
+      instantiateMVars e
+    let .ok r ← (Reify.recognizeSentence target).run | throwError "reification failed"
+    return r
+  let r ← reify (← `(∀ x : ℝ, x ^ 2 + ((1 / 2 : ℚ) : ℝ) > 0 ∧ x ^ 2 + 1 > 0))
+  unless ← Reify.sentenceMatches r.sentence r.expr do throwError "literal rejected"
+  if ← Reify.sentenceMatches (.forallReal .tt) r.expr then throwError "shape mismatch accepted"
+  let parsed ← reify (← `(∀ x : ℝ, x ^ 2 + ((1 / 4 : ℚ) : ℝ) > 0 ∧ x ^ 2 + 1 > 0))
+  if ← Reify.sentenceMatches parsed.sentence r.expr then throwError "parsed mismatch accepted"
+  let reflected ← reify (← `(∀ x : ℝ, x ^ 2 + ((1 / 2 : ℚ) : ℝ) > 0 ∧ x ^ 2 + 2 > 0))
+  if ← Reify.sentenceMatches reflected.sentence r.expr then
+    throwError "reflected mismatch accepted"
 
 example : ∀ x : ℝ, x ∈ Set.Ioc (0.5 : ℝ) 1 → x > 0 := by
   rcf

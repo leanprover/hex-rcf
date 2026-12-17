@@ -14,9 +14,11 @@ the kernel evaluate a small Boolean checker on it. Only a `true` verdict
 produces a proof. A `false` verdict is a diagnostic, and builder failure is a
 third outcome distinct from `false`. `hex-rcf` is `mathlib: true` because the
 tactic targets `ℝ`, and its soundness theorems live in the same library. The
-optional import `HexRCF.RealCoefficients` (under `adapters/HexRCF/`) extends the
-same tactic to real algebraic coefficients and to registered closed constants
-(see [Real coefficients](#real-coefficients)).
+separate library `hex-real-coefficients` extends the same tactic to real
+algebraic coefficients and to registered closed constants (see
+[Real coefficients](#real-coefficients)): `import HexRealCoefficients.Basic`
+keeps this `rcf`, while `import HexRealCoefficients` also brings in `π` and the
+`HexRealTactic` front-end.
 
 ## What `rcf` decides
 
@@ -53,7 +55,9 @@ denominators), and `Set.Icc` or `Set.Ioo` domains, where the message gives the
 `Set.Ioc` form, for example `(a ≤ b → φ a) ∧ ∀ x ∈ Set.Ioc a b, φ x` for
 `∀ x ∈ Set.Icc a b, φ x`. Non-rational closed coefficients (`Real.sqrt 2`,
 `Real.pi`) go to the handlers of [Real coefficients](#real-coefficients) when
-`HexRCF.RealCoefficients` is imported, and are refused otherwise.
+`HexRealCoefficients.Basic` is imported (`Real.pi` also needs its registration,
+`HexRealCoefficients.Pi`, which the `HexRealCoefficients` umbrella imports), and
+are refused otherwise.
 
 A false sentence also fails. For a universal the message names a cell where
 the body is false (a dyadic sample, or the isolating interval of a root). For
@@ -80,16 +84,34 @@ semantics. The reifier returns a `Sentence` with a kernel proof of
 `s.toProp ↔ goal`. This equivalence is proved, not definitional: moving terms
 across a comparison, clearing denominators and relating `ZPoly` evaluation to
 the source expression all need proofs. Each atom side and each bounded endpoint
-built from the variable, numerals, `+`, `-`, `*`, negation, natural powers and
-inversion or division by closed expressions that evaluate to nonzero constants
+built from the variable, numerals, scientific literals, `+`, `-`, `*`, negation,
+natural powers and inversion or division by closed expressions that evaluate to nonzero constants
 is reflected as a `RealExpr`
 (`HexRCF/RealExpr.lean`). The kernel evaluates `RealExpr.check` on raw
 coefficient lists, and `RealExpr.check_sound` gives the scaled evaluation
 identity, with `RealExpr.denote` unfolding definitionally to the source
 expression. Only comparisons through the canonical real order are reflected.
-Other syntax (scientific literals, unfolded definitions, closed
-coefficients outside this grammar) falls back to `norm_num` scalar evaluation
+Other syntax (casts, unfolded definitions, closed coefficients outside this
+grammar) falls back to `norm_num` scalar evaluation
 and the `rcf_ring` identity tactic.
+
+The reifier caches its walks by expression pointer, so a term that shares
+subterms, as repeated squaring does, costs its DAG size rather than its tree
+size. Products and powers of parsed polynomials poll `checkSystem` once per
+row (`mulEIO`), so no degree is refused: a large polynomial stops at
+`maxHeartbeats` or on cancellation. Two *uninterruptible-evaluation guards*
+remain, because a single big-integer multiply or gcd is a step that neither
+heartbeats nor cancellation can stop. A reflected value whose unreduced kernel
+numerators or denominators would exceed 16384 bits (`reflected coefficient
+bits`), and a parser product whose operands' cleared coefficients total more
+than 4096 bits (`polynomial coefficient bits`), are declined by name before
+they are computed. Removing them is issue #11435. The reifier also refuses a
+closed coefficient or a `rcf_ring` comparison whose tree has more than 100000
+nodes (`norm_num` and `rcf_ring` walk their input as a tree), and a formula
+whose expanded tree has more than 20000 atoms and connectives. Each refusal is
+an `rcf:` error, and the `rcf` front end goes on to its next method. The
+guards apply to intermediate values, so a cancelling identity such as
+`(2 * x) ^ 20000 = (2 * x) ^ 20000` is refused.
 
 ## Algorithm
 
@@ -253,300 +275,9 @@ only on `propext`, `Classical.choice` and `Quot.sound`.
 
 ## Real coefficients
 
-`HexRCF.RealCoefficients` keeps the one-variable, one-quantifier fragment and
-the dyadic `Ioc` domains, and allows closed real constants in the
-coefficients. Integer and rational goals keep the base certificate path.
-
-### Coefficient grammar
-
-```text
-c ::= rational literal | a.toReal | Real.sqrt c | c ^ (1 / n : ℝ)
-    | registered closed constant
-    | -c | c + c | c - c | c * c | c ^ n | c⁻¹ | c / c
-```
-
-Here `a` is a closed `Hex.RealAlgebraicNumber` (including values built with
-`RealAlgebraicNumber.ofAlgebraic` and values of a `Hex.QAdjoin` field through
-`Coefficients.ofField`), and `n` is a positive natural literal. A local
-hypothesis `h : y = c` with `c` closed lets `y` stand for `c`. A coefficient
-may divide a polynomial in `x`. Division by anything containing `x` and real
-powers of `x` remain unsupported.
-
-Every division in the source, including one later cancelled or multiplied by
-zero, gives a guard `c ≠ 0` that must be proved before the goal is accepted.
-A zero divisor is refused (`rcf: original closed divisor is zero`) even though
-Lean's division is total. No inverse is silently cleared from an inequality.
-
-### Frontend
-
-`Reify.prepare` uses the shared reifier of
-[hex-real-formula](../../SPEC/Libraries/hex-real-formula.md). Division by a
-closed coefficient is first rewritten to multiplication by its inverse. Each
-maximal closed subterm containing a non-rational constant becomes one
-parameter, so `Real.sqrt 2 + Real.sqrt 3` and `(4 - Real.pi)⁻¹` are single
-coordinates. When these coordinates fail, the registered-constant handler (see
-[Registered closed constants](#registered-closed-constants)) retries once with
-*shared* registered subjects split, so every goal the maximal coordinates prove
-keeps that proof. A shared subject is an occurrence of a registered subject
-that is reachable, through `+`, `-`, `*`, negation and literal natural
-powers within the reifier's exponent budget, from two or more of those maximal
-subterms. Reachability stops at a whole registered subject and at every other
-operation, such as a root or an inverse; occurrences are compared
-syntactically, as coordinates are substituted. Every maximal subterm that
-reaches a shared occurrence is split through those ring operations, and the
-closed subterms this splitting reaches become the parameters. In
-`x ^ 2 - 2 * π * x + π ^ 2` the parameters are just `π`, so `2 * π` and `π ^ 2`
-are polynomials in one coordinate and identities between them are exact. In
-`x ^ 2 = π + √2` the subject `π` is not shared and `π + √2` remains one
-coordinate; splitting it would only add a variable to the cell construction. A
-registered subject is matched whole and never split, so its own provider is
-used; in particular a registered power beyond the exponent budget, such as
-`(Real.sin 1) ^ 65`, stays one coordinate. A maximal subterm that reaches no
-shared occurrence, such as a purely algebraic coefficient, is never split.
-Splitting loses the bounds of the whole subterms (`(late - 3) ^ 2 + 1` encloses
-more tightly than its expansion), which is why it is only a fallback; the
-algebraic handlers never split. The result is a `RealFormula.Prenex` sentence with parameters
-ordered before the bound variable, the fixed valuation `ρ` of the parameters,
-the ordered divisor guards, and a kernel proof of
-`Prenex.toProp formula ρ ↔ goal`. Bounded domains become the guard atoms
-`a < x ∧ x ≤ b`, so they enter the carrier like any other atom.
-
-### Algebraic coefficients
-
-The algebraic handler (`CommonTactic.lean`) proceeds as follows.
-
-1. **Authenticate each coordinate** as a selected real root: a defining
-   polynomial with an isolating square whose replay fixes one embedding. A
-   polynomial equation alone does not choose a conjugate. `Real.sqrt c` and
-   `c ^ (1 / n : ℝ)` with `c ≥ 0` are identified with the nonnegative root of
-   `X^n - c` from the power equation (`Real.rpow_inv_natCast_pow`) and
-   nonnegativity. For `n > 1`, negative bases get no signed-root reading.
-2. **Common field.** `QAdjoin.common` proposes one generator and expresses
-   each coordinate as a rational polynomial in it. Each coordinate is checked
-   against its source value at the selected root.
-   `rcf.algebraic.commonDegree` (default 64) bounds the product of the distinct
-   generator degrees before this search.
-3. **Specialize** each atom to a polynomial over the field, with a proved
-   evaluation law (`RepresentationSpecialize.polynomial`).
-4. **Finite cell certificate.** Build a squarefree carrier over the field,
-   isolate its real roots with Sturm–Tarski queries at dyadic endpoints, and
-   record every atom's sign at every root and at a dyadic sample of every
-   sector. Signs of field elements come from enclosures of the selected
-   generator (`rcf.algebraic.maxDoublings` precision doublings).
-5. **Replay.** The kernel decides `FieldCells.check … = true`.
-   `FieldCells.forall_formula` and `FieldCells.exists_formula` turn this into
-   `∀ x, formula.toProp (valuation x)` or `∃ x, …` at the authenticated real
-   values, and the frontend equivalence gives the goal.
-
-The checker validates polynomial identities, signs and nonzero leading
-coefficients at the selected generator. It does not need irreducibility of the
-common defining polynomial: a native field instance is used only to produce
-the candidate. `Coefficients.prepare` returns the authenticated coordinates;
-their `build` produces a frozen certificate for either verdict, and `check`
-revalidates the source and divisor guards before replaying it, so a false
-certificate stays a diagnostic. The legacy fixed-field API
-(`Coefficients.prepareField`, `Replay.check`, `Replay.check_sound`), which
-still requires common-polynomial irreducibility, and the packet interfaces (`CellReplay`,
-`CompleteReplay`, `SectionReplay`, `PointReplay`) expose the same checks to
-callers that build certificates themselves.
-
-```lean
-example : ∀ x : ℝ, x ^ 2 + (5 / 3 : ℝ) ^ (1 / 4 : ℝ) > 0 := by rcf
-example : ∃ x : ℝ, x = Real.sqrt (3 + Real.sqrt 2) ∧ 2 < x ∧ x < 3 := by rcf
--- α: a selected real quartic root near 1.355 (conformance/HexRCF/FiniteDefault.lean)
-example : ∀ x : ℝ,
-    x ^ 2 - (α.toReal + Real.sqrt 2) * x + α.toReal * Real.sqrt 2 < 0 →
-      1 < x ∧ x < 2 := by rcf
-```
-
-These need raised `maxHeartbeats` and `maxRecDepth`, recorded with each
-example in the manual.
-
-For algebraic coefficients the procedure is complete: exact arithmetic, signs
-and root isolation over a real number field decide every sentence of the
-fragment. The required theorems are that production terminates on valid
-algebraic input and that its certificates are accepted.
-`Replay.buildCellsTotal_spec` proves this for prepared exact-field input:
-`FieldCells.produce` yields a certificate that `Replay.checkCells` accepts with
-the correct verdict. Complete source construction is not yet covered by a
-theorem ([#10358](https://github.com/kim-em/hex-dev/issues/10358)). The tactic also
-applies the limits above, so it may fail with a resource diagnostic on a true
-sentence.
-
-### Registered closed constants
-
-A transcendental constant such as `Real.pi` or `Real.exp 1` is supported
-through a caller registration, which pairs the exact real with a procedure
-producing rational enclosures and a proof that every enclosure contains it:
-
-```lean
-structure Registration (subject : ℝ) where
-  version : Nat
-  approximation : Rat → Bounds
-  containment : ∀ δ, 0 < δ → Contains (approximation δ) subject
-```
-
-`@[rcf_constant]` registers a declaration of this type for a closed `subject`.
-Hex supplies no providers. `conformance/HexRCF/NamedConstants.lean` registers
-`Real.pi` and `Real.exp 1` using Mathlib's bounds. The tactic evaluates the
-procedure, freezes the enclosures as literals, and the kernel checks the
-containment proofs at those literals. The certificate binds each used
-registration's subject and version, and the request `δ` it was built at;
-`Finite.check` replays it at that request.
-
-When every provider request fails on the original target, the handler tries a
-reduced target once. Every other outcome stands: a final verdict (a replayed
-false verdict or a zero divisor), a decline, a returned failure (source
-admission, budget, missing registration) and any other exception, such as an
-elaboration or kernel error. The reduced target replaces each closed algebraic
-subterm whose minimal polynomial is linear by its rational value (`AlgebraicBounds.rational?`),
-with the equality proved by the exact algebraic frontend and the proof
-transported back.
-
-A candidate subterm contains no registered subject and no divisor other than a
-rational literal, counting real-algebraic carrier divisions as source admission
-does. The search descends through ring operations and through subterms
-containing registered subjects. A division node is kept and searched only
-through its numerator; an inverse is a leaf. The search stops at whole
-registered subjects and at every other leaf, and otherwise takes the outermost
-candidate. Apart from rational literals, whose guards the original pass decides
-exactly, every original divisor survives in the reduced target and keeps its
-guard. This includes a divisor inside a whole registered subject that the
-reduction exposes: source admission inventories both field and carrier
-divisions inside registered subjects.
-
-So in `π * (√2 * √2 - 2)` and `(√2 * √3 - √6) * π` the algebraic factor is
-exactly zero rather than enclosed.
-
-If that reduced target also fails, or no subterm qualifies, the handler tries
-the coefficients of each comparison (`Relations.reduce?`). A comparison
-`a ⋈ b` without the bound variable of an inner binder is collected as the
-polynomial `a - b` in the quantified variable and the registered subjects (and
-other closed non-algebraic terms), with closed algebraic expressions as
-coefficients: ring operations, natural powers with literal exponents and
-division by nonzero rational literals are expanded, and whole registered
-subjects are matched before descending. Each coefficient with a rational exact
-value (`AlgebraicBounds.rational?`) is replaced by it and zero terms are
-dropped; the comparison becomes `a - b - … ⋈ 0` by `ring` identities and the
-exact frontend's equalities. Only comparisons where some coefficient was
-replaced are rewritten, and a target with an original divisor other than a
-rational literal (counting carrier divisions as above) is not rewritten, nor is
-a comparison dividing by a registered subject, so no guard is removed. The
-providers of the original target are validated first, so a registration error
-stands even when the reduced target has no registered subject. This uses relations of the algebraic field that only
-appear after polynomial arithmetic, such as `√2 · √2 = 2` in
-`π · √2 · √2 - 2 · π` and `√2 · √3 = √6` in `π · √2 · √3 - π · √6`. A reduced
-target without registered subjects goes to the exact frontend. If every
-reduced target fails, the original failure is reported, so every goal and
-diagnostic of the original target is unchanged.
-
-A relation between coefficients of different monomials is not used: in
-`x ^ 2 - 2 · √2 · π · x + 2 · π ^ 2 ≥ 0`, a tangent at `x = √2 · π`, the
-coefficients `1` and `2` are rational, but the tangent needs `(√2) ^ 2 = 2`
-across the coefficient `-2 · √2` of `π · x`.
-
-The tactic refines the request until the proof settles: it tries `δ = 2⁻⁴, 2⁻⁸,
-2⁻¹⁶, 2⁻³², 2⁻⁶⁴` (`Finite.requests`) in turn, preparing, building and checking
-a certificate at each, one transaction per request. A request whose frozen
-enclosures all equal the previous attempt's is not rebuilt, but refinement
-continues, since a provider may improve only at a later request. Unresolved
-signs, guards and failed proof searches are retried at the next request. A
-replayed false verdict and an exactly zero original divisor are final, since
-finer bounds cannot change them. When every request fails with the maximal
-coordinates, the whole schedule is repeated once in an *extended pass*: shared
-registered subjects are split (see [Frontend](#frontend)), square roots of
-registered non-algebraic radicands are enclosed, and universal tangents go to
-cells, as described below. The first pass is exactly the procedure without these
-three extensions, so every goal it proves keeps its proof. The extended pass
-runs only when one of the extensions applies. When it applies but cannot help,
-the failure is reported only after a second request schedule. A false verdict or zero divisor from either pass is
-reported at once; otherwise, if the extended pass also fails, the last failure
-of the first pass is reported.
-
-Enclosures prove strict signs (a positive lower or negative upper bound), and a
-zero sign only from a checked zero singleton, such as the root `√(π - 4)` of a
-nonpositive radicand bound. An interval that merely contains zero leaves the
-sign unresolved, so `π - π` needs an algebraic identity. If the enclosures leave
-a needed sign undetermined, the tactic fails with that diagnostic rather than
-reporting a false sentence. Registered constants combine with algebraic
-coefficients, whose enclosures come from selected-root replay at the same
-request; `∃ x, x ^ 2 = π + √2 ∧ 2 < x ∧ x < 3` needs a request finer than `2⁻⁴`
-for `√2`. A square root whose radicand mentions a registered subject and is
-outside the exact algebraic syntax, such as `√π`, has no selected-field
-presentation. In the extended pass it is one more coordinate, enclosed from the
-radicand's bounds (`Contains.sqrt`), rounded outward to a dyadic grid of width
-at most `2⁻⁶⁵`, finer when a positive radicand bound needs it; the identity
-`(√π) ^ 2 = π` is not used. As for exact-handler deferral, the goal's syntax
-decides, so a registered algebraic alias under a root keeps the exact algebraic
-route.
-
-```lean
-example : ∀ x : ℝ, x ^ 2 > Real.pi - 4 := by rcf
-example : ∀ x : ℝ, x ^ 2 + 1 / (4 - Real.pi) > 0 := by rcf   -- proves 4 - π ≠ 0
-example : ∃ x : ℝ, x = Real.exp 1 ∧ 2 < x ∧ x < 3 := by rcf
-```
-
-These goals need only signs of closed expressions. The existential takes its
-witness from the conjunct `x = Real.exp 1`. A goal whose cells depend on the
-constant uses the cell construction of the algebraic path with
-enclosure-derived coefficient signs: the carrier is the specialized atom
-polynomials over the coefficient expressions, repeated roots are removed by
-checked root-preserving identities, and every atom sign at every root and
-sector sample is recorded and replayed from frozen evidence. The caller
-supplies no witness, convergence law or transcendence hypothesis.
-
-```lean
-example : ∃ x : ℝ, x ^ 2 = Real.pi ∧ 1 < x ∧ x < 2 := by rcf
-example : ∃ x ∈ Set.Ioc (1 : ℝ) 2, x ^ 2 = Real.pi := by rcf
-example : ∀ x : ℝ, (x ^ 2 - Real.pi) ^ 2 ≥ 0 := by rcf
-```
-
-These need raised `maxHeartbeats` and `maxRecDepth`
-(`conformance/HexRCF/PolynomialTactic.lean`). The method is chosen from the
-syntax and the registered bounds before any search. An explicit equality witness
-always keeps direct containment. Otherwise cells are used for an atom of degree
-above two, a quadratic existential with a nonlinear equation that does not hold
-definitionally at its designated registered witness, and a quadratic existential
-refuted at that witness, either by the bounds (`∃ x, x ^ 2 < π - 3`) or by a
-strict inequality whose sides agree definitionally there (`∃ x, x ^ 2 < π ^ 2`),
-and a universal goal with a quadratic atom with a rational leading coefficient,
-a constant term in the coordinates and a formally zero discriminant (`∀ x, x ^ 2
-- 2 * π * x + π ^ 2 ≥ 0`, once `π` is shared), the last only in the extended
-pass; every other goal keeps direct containment, including a rational tangent
-such as `x ^ 2 ≥ 0`. A witness that is a source coefficient is substituted
-exactly, so `x - π` at `x = π` is zero. A witness the bounds leave undecided is
-not refuted, since direct bounds may still prove it. Neither method retries the
-other after a false verdict, replay failure or exhausted isolation depth.
-
-With finite enclosures the procedure is incomplete: it cannot decide a
-relation that needs an exact identity between constants, beyond the polynomial
-identities in shared subjects that the frontend exposes. Apart from closed
-algebraic subterms and comparison coefficients with rational values, an
-algebraic coordinate is a free variable in this path, so a relation that needs
-an elimination, such as the tangent above, is never settled. A complete mode would
-need convergent approximations and transcendence of each constant over the
-field generated by the previous ones (transcendence of π and of e over ℚ does
-not give this for ℚ(π, e)). Such hypotheses are not assumed.
-
-### Infinitesimal samples
-
-The towers of [hex-real-closure](../../SPEC/Libraries/hex-real-closure.md)
-produce samples with positive infinitesimals. `Realization.exists_real` turns
-an accepted one-infinitesimal replay into an ordinary real witness for the
-whole source formula. Using such samples inside `rcf` is planned under
-[#10378](https://github.com/kim-em/hex-dev/issues/10378). Infinitesimals stay
-internal: a real existential is concluded only after the finite constraints
-at the sample are realized at an ordinary real point.
-
-### Library boundary
-
-The adapter is the default Lake target `HexRCFRealCoefficients`
-(`srcDir := "adapters"`, namespace `Hex.RCF.RealCoefficients`), built by
-`lake build` and CI but not imported by the published `HexRCF` umbrella. Its
-extra dependencies are the `adapter_deps` in `libraries.yml`. Reusable
-arithmetic, root isolation and sign determination stay in the Mathlib-free
-libraries HexRealAlgebraic, HexSturm, HexNumberField, HexOrderedFn and
-HexRealClosure, none of which depends on the adapter.
+Closed real coefficients (real algebraic numbers and registered constants such
+as `π`) are provided by the separate library `hex-real-coefficients`, specified
+in [hex-real-coefficients](https://github.com/kim-em/hex-dev/blob/main/HexRealCoefficients/SPEC/hex-real-coefficients.md).
 
 ## File organisation
 
@@ -558,9 +289,26 @@ real semantics, and `HexRCF/XTests.lean`: `Sturm` (`SturmCheck`,
 `Builder` and `DecisionCheck` assemble and decide, `Soundness` and `Decision`
 prove the theorems above, and `Reify` and `Tactic` are the front end.
 `HexRCF.DecisionCheck` has neither Mathlib nor HexRealRootsTheory in its
-import closure. `HexRCF/LintTests.lean` runs the Batteries environment linters
+import closure. In hex-dev the HexRCF modules of that closure form the
+precompiled Lake target `HexRCFNative`, so the tactic runs the certificate
+builder `build?` natively rather than in Lean's IR interpreter; `HexRCF`
+itself imports Mathlib and is not precompiled. The generated mirror Lake file
+does not yet declare `HexRCFNative`. `HexRCF/Tick.lean`, also in
+`HexRCFNative`, is the interruptible builder: `build?M tick` is `build?` in a
+caller's monad (`build?M_id`), calling `tick` once per atom product row,
+pseudo-division step of each Sturm replay, step of every rational gcd, extended
+gcd and long division, Horner step and visited interval of root isolation
+(`HexRealRoots/Tick.lean`), separation refinement step, and between the
+phases. The tactic calls the compiled entry point `build?EIO` with
+`Core.checkSystem` as `tick`, so a certificate build stops at `maxHeartbeats`
+or on cancellation, and the frontend's products and powers go through
+`mulEIO`, polled once per row. Between two ticks there remain the package
+checkers, endpoint classifications and the final `Certificate.replay?`, each
+a pass of products and Sturm-chain evaluations (under a second together for
+`x^2048 + 3x^2 - 5x + 7`, against the builder's minutes), and linear passes
+such as denominator clearing. `HexRCF/LintTests.lean` runs the Batteries environment linters
 over the library. Test modules are built by a separate non-public target and
-are not re-exported. `adapters/HexRCF/RealFormula.lean` relates `Sentence` to
+are not re-exported. `HexRealCoefficients/RealFormula.lean` relates `Sentence` to
 the shared `RealFormula` syntax (`toSentence_correct`, `check_sound`).
 
 ## Conformance
@@ -628,7 +376,7 @@ Native production takes between-root rows from local signs
 (`Samples.row`).
 
 The base replay's kernel encoding was chosen by paired measurement of the
-candidates listed in [hex-coverings](../../SPEC/Libraries/hex-coverings.md#kernel-replay-candidate-encodings-to-benchmark)
+candidates listed in [hex-coverings](../../HexCoverings/SPEC/hex-coverings.md#kernel-replay-candidate-encodings-to-benchmark)
 (`scripts/bench/rcf_kernel_replay.py`; `reports/hexrcf-kernel-replay.md`).
 Endpoint signs and Sturm sign variations (`signAt`, `varAt` in
 `HexRCF/SignAtCheck.lean`) are `List.rec`/`Int.rec`/`Nat.rec` folds over raw
@@ -667,13 +415,13 @@ quotation.
 - [hex-real-roots](../../HexRealRoots/SPEC/hex-real-roots.md) and its theory
   companion provide `squareFreeCore`, root isolation, `sepPrec` and the Sturm
   theorems used by the replay.
-- [hex-real-formula](../../SPEC/Libraries/hex-real-formula.md) owns the
-  multivariate formula syntax and shared reifier. `HexRCF.RealFormula` is the
-  adapter for univariate sentences.
-- [hex-virtual-subst](../../SPEC/Libraries/hex-virtual-subst.md) eliminates
+- [hex-real-formula](../../HexRealFormula/SPEC/hex-real-formula.md) owns the
+  multivariate formula syntax and shared reifier. `HexRealCoefficients.RealFormula` is the
+  bridge for univariate sentences.
+- [hex-virtual-subst](../../HexVirtualSubst/SPEC/hex-virtual-subst.md) eliminates
   low-degree quantifiers in several variables and may hand univariate residues
   to `rcf`.
-- [hex-coverings](../../SPEC/Libraries/hex-coverings.md) decides
+- [hex-coverings](../../HexCoverings/SPEC/hex-coverings.md) decides
   quantifier-free multivariate nonlinear real arithmetic by cylindrical
   coverings. The planned `real_arith` tactic that combines it with virtual
   substitution tries RCF first on univariate residues without symbolic
